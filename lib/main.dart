@@ -1428,12 +1428,15 @@ class _NewsScreenState extends State<NewsScreen> {
   }
 
   Future<List<SiteArticle>> _loadNews() async {
+    final prayerArticleLinksFuture = _loadPrayerArticleLinks();
     final response = await http
         .get(Uri.parse(_newsPageUrl), headers: const {'Accept': 'text/html'})
         .timeout(const Duration(seconds: 20));
     if (response.statusCode != 200) {
       throw Exception('Сайтът върна код ${response.statusCode}.');
     }
+
+    final prayerArticleLinks = await prayerArticleLinksFuture;
 
     final document = html_parser.parse(response.body);
     final container =
@@ -1452,7 +1455,9 @@ class _NewsScreenState extends State<NewsScreen> {
       if (title.isEmpty || rawLink == null || rawLink.trim().isEmpty) continue;
 
       final itemUri = _resolveSiteUri(rawLink, baseUrl: _newsPageUrl);
-      if (itemUri == null || _isPrayerChainArticle(itemUri)) continue;
+      if (itemUri == null) continue;
+      final itemLinkKey = _articleUriKey(itemUri);
+      if (prayerArticleLinks.contains(itemLinkKey)) continue;
       final imageSource =
           item.querySelector('img')?.attributes['src'] ??
           item.querySelector('img')?.attributes['data-src'];
@@ -1461,7 +1466,7 @@ class _NewsScreenState extends State<NewsScreen> {
           : _resolveSiteUri(imageSource, baseUrl: _newsPageUrl);
       final summaryHtml = item.querySelector('p')?.innerHtml ?? '';
       final dateText = item.querySelector('.mfp-date-author')?.text ?? '';
-      if (!articleLinks.add(itemUri.toString())) continue;
+      if (!articleLinks.add(itemLinkKey)) continue;
 
       articles.add(
         SiteArticle(
@@ -1480,11 +1485,11 @@ class _NewsScreenState extends State<NewsScreen> {
       final rawLink = titleLink.attributes['href'];
       if (title.isEmpty || rawLink == null || rawLink.trim().isEmpty) continue;
       final itemUri = _resolveSiteUri(rawLink, baseUrl: _newsPageUrl);
-      if (itemUri == null ||
-          _isPrayerChainArticle(itemUri) ||
-          !articleLinks.add(itemUri.toString())) {
+      if (itemUri == null) continue;
+      final itemLinkKey = _articleUriKey(itemUri);
+      if (prayerArticleLinks.contains(itemLinkKey) ||
+          !articleLinks.add(itemLinkKey))
         continue;
-      }
       articles.add(
         SiteArticle(
           title: title,
@@ -1498,6 +1503,31 @@ class _NewsScreenState extends State<NewsScreen> {
       throw const FormatException('На страницата няма намерени публикации.');
     }
     return articles;
+  }
+
+  Future<Set<String>> _loadPrayerArticleLinks() async {
+    try {
+      final response = await http
+          .get(
+            Uri.parse(_feedUrl),
+            headers: const {'Accept': 'application/rss+xml, application/xml'},
+          )
+          .timeout(const Duration(seconds: 15));
+      if (response.statusCode != 200) return const {};
+
+      final feed = XmlDocument.parse(response.body);
+      return feed
+          .findAllElements('item')
+          .map((item) {
+            final rawLink = item.getElement('link')?.innerText.trim() ?? '';
+            final uri = _resolveSiteUri(rawLink);
+            return uri == null ? '' : _articleUriKey(uri);
+          })
+          .where((link) => link.isNotEmpty)
+          .toSet();
+    } catch (_) {
+      return const {};
+    }
   }
 
   Future<void> _refresh() async {
@@ -2497,9 +2527,10 @@ Uri? _resolveSiteUri(String value, {String baseUrl = _siteUrl}) {
   return resolved;
 }
 
-bool _isPrayerChainArticle(Uri uri) =>
-    uri.pathSegments.length >= 2 &&
-    uri.pathSegments.first.toLowerCase() == 'novini-hidden';
+String _articleUriKey(Uri uri) {
+  final path = uri.path.replaceAll(RegExp(r'/+$'), '');
+  return '${uri.scheme}://${uri.authority}$path';
+}
 
 DateTime? _parseSiteDate(String value) {
   final match = RegExp(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$')
