@@ -1,0 +1,37 @@
+name: hello_world
+description: "A new Flutter project."
+publish_to: 'none'
+version: 0.1.10+11
+
+environment:
+  sdk: ^3.14.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  html: ^0.15.8
+  http: ^1.5.0
+  shared_preferences: ^2.5.3
+  xml: ^6.6.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/images/duhovna_svetlina_logo2.png
+    - assets/images/prayer-woman.jpg
+    - assets/images/prayer-yoga.jpg
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: assets/icons/duhovna_svetlina_logo_mobile1.jpeg
+  adaptive_icon_background: '#F7F8F6'
+  adaptive_icon_foreground: assets/icons/duhovna_svetlina_logo_mobile1.jpeg
+  adaptive_icon_foreground_inset: 0
+  min_sdk_android: 21
