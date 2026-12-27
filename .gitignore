@@ -57,4 +57,4 @@ app.*.map.json
 
 # Keep only the current downloadable Android package
 /release/*.apk
-!/release/DuhovnaSvetlina-v0.1.10.apk
+!/release/DuhovnaSvetlina-v0.1.11.apk

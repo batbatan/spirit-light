@@ -1452,7 +1452,7 @@ class _NewsScreenState extends State<NewsScreen> {
       if (title.isEmpty || rawLink == null || rawLink.trim().isEmpty) continue;
 
       final itemUri = _resolveSiteUri(rawLink, baseUrl: _newsPageUrl);
-      if (itemUri == null) continue;
+      if (itemUri == null || _isPrayerChainArticle(itemUri)) continue;
       final imageSource =
           item.querySelector('img')?.attributes['src'] ??
           item.querySelector('img')?.attributes['data-src'];
@@ -1480,7 +1480,11 @@ class _NewsScreenState extends State<NewsScreen> {
       final rawLink = titleLink.attributes['href'];
       if (title.isEmpty || rawLink == null || rawLink.trim().isEmpty) continue;
       final itemUri = _resolveSiteUri(rawLink, baseUrl: _newsPageUrl);
-      if (itemUri == null || !articleLinks.add(itemUri.toString())) continue;
+      if (itemUri == null ||
+          _isPrayerChainArticle(itemUri) ||
+          !articleLinks.add(itemUri.toString())) {
+        continue;
+      }
       articles.add(
         SiteArticle(
           title: title,
@@ -2492,6 +2496,10 @@ Uri? _resolveSiteUri(String value, {String baseUrl = _siteUrl}) {
   if (resolved.scheme != 'http' && resolved.scheme != 'https') return null;
   return resolved;
 }
+
+bool _isPrayerChainArticle(Uri uri) =>
+    uri.pathSegments.length >= 2 &&
+    uri.pathSegments.first.toLowerCase() == 'novini-hidden';
 
 DateTime? _parseSiteDate(String value) {
   final match = RegExp(r'^(\d{1,2})\.(\d{1,2})\.(\d{4})$')
