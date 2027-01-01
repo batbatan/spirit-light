@@ -8,6 +8,16 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xml/xml.dart';
 
+import 'features/calendar/calendar_screen.dart';
+import 'features/feedback/feedback_screen.dart';
+import 'features/more/more_screen.dart';
+import 'features/music/music_screen.dart';
+import 'features/notifications/push_service.dart';
+import 'features/panevritmia/panevritmia_screen.dart';
+import 'features/settings/settings_screen.dart';
+import 'core/app_strings.dart';
+import 'core/site_api.dart';
+
 const _ink = Color(0xFF20344A);
 const _blue = Color(0xFF3D6594);
 const _cyan = Color(0xFF25A9D6);
@@ -23,17 +33,26 @@ const _savedThoughtsKey = 'saved_daily_thoughts_v1';
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final preferences = await SharedPreferences.getInstance();
-  runApp(DuhovnaSvetlinaApp(preferences: preferences));
+  final pushService = PushService(preferences: preferences);
+  await pushService.initialize();
+  runApp(
+    DuhovnaSvetlinaApp(preferences: preferences, pushService: pushService),
+  );
 }
 
 class DuhovnaSvetlinaApp extends StatelessWidget {
-  const DuhovnaSvetlinaApp({required this.preferences, super.key});
+  const DuhovnaSvetlinaApp({
+    required this.preferences,
+    required this.pushService,
+    super.key,
+  });
 
   final SharedPreferences preferences;
+  final PushService pushService;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'Духовна светлина',
+    title: 'Духовна светлина'.tr,
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       useMaterial3: true,
@@ -46,14 +65,19 @@ class DuhovnaSvetlinaApp extends StatelessWidget {
         surface: _paper,
       ),
     ),
-    home: MainNavigation(preferences: preferences),
+    home: MainNavigation(preferences: preferences, pushService: pushService),
   );
 }
 
 class MainNavigation extends StatefulWidget {
-  const MainNavigation({required this.preferences, super.key});
+  const MainNavigation({
+    required this.preferences,
+    required this.pushService,
+    super.key,
+  });
 
   final SharedPreferences preferences;
+  final PushService pushService;
 
   @override
   State<MainNavigation> createState() => _MainNavigationState();
@@ -70,6 +94,10 @@ class _MainNavigationState extends State<MainNavigation> {
   }
 
   void _openPrayer() => setState(() => _selectedIndex = 1);
+
+  void _pushPage(Widget page) {
+    Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
+  }
 
   List<SavedThought> _readSavedThoughts() {
     final stored = widget.preferences.getString(_savedThoughtsKey);
@@ -146,11 +174,22 @@ class _MainNavigationState extends State<MainNavigation> {
           onOpenPrayer: _openPrayer,
         ),
         const PrayerScreen(),
-        const NewsScreen(),
-        SavedThoughtsScreen(
-          thoughts: _savedThoughts,
-          onRemove: _removeSavedThought,
-          onOpenToday: () => setState(() => _selectedIndex = 0),
+        const CalendarScreen(),
+        const MusicScreen(),
+        MoreScreen(
+          onOpenNews: () => _pushPage(const NewsScreen()),
+          onOpenPanevritmia: () => _pushPage(const PanevritmiaScreen()),
+          onOpenSettings: () =>
+              _pushPage(SettingsScreen(pushService: widget.pushService)),
+          onOpenFeedback: () => _pushPage(const FeedbackScreen()),
+          onOpenSaved: (context) => SavedThoughtsScreen(
+            thoughts: _savedThoughts,
+            onRemove: _removeSavedThought,
+            onOpenToday: () {
+              Navigator.of(context).pop();
+              setState(() => _selectedIndex = 0);
+            },
+          ),
         ),
       ],
     ),
@@ -160,31 +199,37 @@ class _MainNavigationState extends State<MainNavigation> {
       backgroundColor: Colors.white,
       indicatorColor: _gold.withValues(alpha: 0.17),
       labelBehavior: NavigationDestinationLabelBehavior.alwaysHide,
-      height: 68,
-      destinations: const [
+      height: 66,
+      destinations: [
         NavigationDestination(
           icon: Icon(Icons.wb_sunny_outlined),
           selectedIcon: Icon(Icons.wb_sunny_rounded),
-          label: 'Днес',
-          tooltip: 'Днес',
+          label: 'Днес'.tr,
+          tooltip: 'Днес'.tr,
         ),
         NavigationDestination(
           icon: Icon(Icons.volunteer_activism_outlined),
           selectedIcon: Icon(Icons.volunteer_activism_rounded),
-          label: 'Молитва',
-          tooltip: 'Молитва',
+          label: 'Молитва'.tr,
+          tooltip: 'Молитва'.tr,
         ),
         NavigationDestination(
-          icon: Icon(Icons.article_outlined),
-          selectedIcon: Icon(Icons.article_rounded),
-          label: 'Новини',
-          tooltip: 'Новини',
+          icon: Icon(Icons.calendar_month_outlined),
+          selectedIcon: Icon(Icons.calendar_month_rounded),
+          label: 'Календар'.tr,
+          tooltip: 'Календар'.tr,
         ),
         NavigationDestination(
-          icon: Icon(Icons.bookmarks_outlined),
-          selectedIcon: Icon(Icons.bookmarks_rounded),
-          label: 'Запазени',
-          tooltip: 'Запазени',
+          icon: Icon(Icons.music_note_outlined),
+          selectedIcon: Icon(Icons.music_note_rounded),
+          label: 'Музика'.tr,
+          tooltip: 'Музика'.tr,
+        ),
+        NavigationDestination(
+          icon: Icon(Icons.more_horiz_rounded),
+          selectedIcon: Icon(Icons.grid_view_rounded),
+          label: 'Още'.tr,
+          tooltip: 'Още'.tr,
         ),
       ],
     ),
@@ -223,6 +268,7 @@ class DailyInfo {
     required this.moonImageUrl,
     required this.sunrise,
     required this.sunset,
+    this.illuminationPercent,
   });
 
   final DateTime? date;
@@ -230,6 +276,7 @@ class DailyInfo {
   final Uri? moonImageUrl;
   final String sunrise;
   final String sunset;
+  final int? illuminationPercent;
 }
 
 class HomeScreen extends StatefulWidget {
@@ -261,6 +308,40 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _loadHomeData() async {
+    try {
+      final response = await SiteApi().getData('home');
+      final payload = response['data'];
+      if (payload is Map<String, dynamic>) {
+        final thought = payload['thought'];
+        final information = payload['information'];
+        if (!mounted) return;
+        setState(() {
+          _dailyInfoLoading = false;
+          if (thought is Map<String, dynamic>) {
+            final quote = (thought['quote'] as String? ?? '').trim();
+            final attribution = (thought['attribution'] as String? ?? '')
+                .trim();
+            if (quote.isNotEmpty) _thought = quote;
+            if (attribution.isNotEmpty) _thoughtAuthor = attribution;
+          }
+          if (information is Map<String, dynamic>) {
+            _dailyInfo = DailyInfo(
+              date: DateTime.tryParse(information['date'] as String? ?? ''),
+              moonPhase: information['moon_phase'] as String? ?? '',
+              moonImageUrl: null,
+              sunrise: information['sunrise'] as String? ?? '',
+              sunset: information['sunset'] as String? ?? '',
+              illuminationPercent:
+                  (information['moon_illumination_percent'] as num?)?.round(),
+            );
+          }
+        });
+        return;
+      }
+    } catch (_) {
+      // The old Joomla site remains a fallback until the Laravel API is live.
+    }
+
     try {
       final response = await http
           .get(Uri.parse(_siteUrl))
@@ -393,32 +474,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
           SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 21, 24, 18),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Намери миг покой.',
-                    style: TextStyle(
-                      color: _ink,
-                      fontSize: 29,
-                      height: 1.12,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: -0.5,
-                    ),
-                  ),
-                  const SizedBox(height: 6),
-                  const Text(
-                    'Думи и вдъхновение за пътя навътре.',
-                    style: TextStyle(color: _muted, fontSize: 14),
-                  ),
-                ],
-              ),
-            ),
-          ),
-          SliverToBoxAdapter(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 18),
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
               child: _DailyInfoCard(
                 info: _dailyInfo,
                 isLoading: _dailyInfoLoading,
@@ -431,7 +487,7 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 20),
               child: _ThoughtCard(
                 quote: _thought,
-                author: _thoughtAuthor,
+                author: _thoughtAuthor.tr,
                 isSaved: isSaved,
                 onSave: () => widget.onToggleSaved(_thought, _thoughtAuthor),
               ),
@@ -456,9 +512,9 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(width: 9),
-                  const Expanded(
+                  Expanded(
                     child: Text(
-                      'Бъди част от доброто',
+                      'Бъди част от доброто'.tr,
                       style: TextStyle(
                         color: _ink,
                         fontSize: 17,
@@ -469,8 +525,8 @@ class _HomeScreenState extends State<HomeScreen> {
                   TextButton.icon(
                     onPressed: widget.onOpenPrayer,
                     icon: const Icon(Icons.menu_book_rounded, size: 15),
-                    label: const Text(
-                      'Виж всички',
+                    label: Text(
+                      'Виж всички'.tr,
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
@@ -504,7 +560,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   Icon(Icons.auto_awesome_rounded, size: 14, color: _gold),
                   SizedBox(width: 7),
                   Text(
-                    'Светлина, мир и любов',
+                    'Светлина, мир и любов'.tr,
                     style: TextStyle(color: _muted, fontSize: 12),
                   ),
                 ],
@@ -566,8 +622,8 @@ class _DailyInfoCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Информация за деня',
+                  Text(
+                    'Информация за деня'.tr,
                     style: TextStyle(
                       color: _ink,
                       fontSize: 15,
@@ -576,7 +632,7 @@ class _DailyInfoCard extends StatelessWidget {
                   ),
                   const SizedBox(height: 2),
                   Text(
-                    _bulgarianDate(info?.date ?? DateTime.now()),
+                    AppStrings.date(info?.date ?? DateTime.now()),
                     style: const TextStyle(
                       color: _muted,
                       fontSize: 11,
@@ -588,7 +644,7 @@ class _DailyInfoCard extends StatelessWidget {
             ),
             IconButton(
               onPressed: onRefresh,
-              tooltip: 'Обнови информацията',
+              tooltip: 'Обнови информацията'.tr,
               visualDensity: VisualDensity.compact,
               style: IconButton.styleFrom(
                 foregroundColor: _blue,
@@ -635,23 +691,30 @@ class _DailyInfoCard extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
-                    'Фаза на Луната',
+                  Text(
+                    'Фаза на Луната'.tr,
                     style: TextStyle(color: _muted, fontSize: 10),
                   ),
                   const SizedBox(height: 2),
                   Text(
                     info?.moonPhase.isNotEmpty == true
-                        ? info!.moonPhase
+                        ? info!.moonPhase.tr
                         : isLoading
-                        ? 'Зареждаме данните…'
-                        : 'Няма налични данни',
+                        ? 'Зареждаме данните…'.tr
+                        : 'Няма налични данни'.tr,
                     style: const TextStyle(
                       color: _ink,
                       fontSize: 13,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
+                  if (info?.illuminationPercent != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      '${'Осветеност'.tr} ${info!.illuminationPercent}%',
+                      style: const TextStyle(color: _muted, fontSize: 10),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -662,7 +725,7 @@ class _DailyInfoCard extends StatelessWidget {
           children: [
             Expanded(
               child: _DailyTimeTile(
-                label: 'Изгрев',
+                label: 'Изгрев'.tr,
                 value: info?.sunrise ?? '',
                 icon: Icons.wb_sunny_outlined,
                 color: _gold,
@@ -671,7 +734,7 @@ class _DailyInfoCard extends StatelessWidget {
             const SizedBox(width: 9),
             Expanded(
               child: _DailyTimeTile(
-                label: 'Залез',
+                label: 'Залез'.tr,
                 value: info?.sunset ?? '',
                 icon: Icons.wb_twilight_rounded,
                 color: _cyan,
@@ -746,7 +809,7 @@ class _ThoughtCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Container(
-    height: 300,
+    height: quote.length <= 110 ? 300 : (quote.length <= 180 ? 350 : 370),
     clipBehavior: Clip.antiAlias,
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(26),
@@ -785,13 +848,13 @@ class _ThoughtCard extends StatelessWidget {
               color: Colors.white.withValues(alpha: 0.94),
               borderRadius: BorderRadius.circular(20),
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(Icons.auto_awesome, color: _cyan, size: 15),
                 SizedBox(width: 6),
                 Text(
-                  'МИСЪЛ ЗА ДЕНЯ',
+                  'МИСЪЛ ЗА ДЕНЯ'.tr,
                   style: TextStyle(
                     color: _blue,
                     fontSize: 10,
@@ -808,7 +871,7 @@ class _ThoughtCard extends StatelessWidget {
           right: 13,
           child: IconButton(
             onPressed: onSave,
-            tooltip: isSaved ? 'Премахни от запазени' : 'Запази мисълта',
+            tooltip: isSaved ? 'Премахни от запазени'.tr : 'Запази мисълта'.tr,
             style: IconButton.styleFrom(
               backgroundColor: isSaved
                   ? _gold
@@ -823,16 +886,20 @@ class _ThoughtCard extends StatelessWidget {
         Positioned(
           left: 23,
           right: 23,
+          top: 104,
           bottom: 23,
           child: Column(
+            mainAxisAlignment: MainAxisAlignment.end,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 quote,
+                maxLines: 5,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
                   color: Colors.white,
                   fontFamily: 'serif',
-                  fontSize: 20,
+                  fontSize: quote.length > 180 ? 17 : 20,
                   height: 1.35,
                   fontWeight: FontWeight.w600,
                   shadows: [Shadow(color: Color(0x66000000), blurRadius: 8)],
@@ -877,166 +944,170 @@ class SavedThoughtsScreen extends StatelessWidget {
   final VoidCallback onOpenToday;
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: CustomScrollView(
-      physics: const BouncingScrollPhysics(),
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(23, 24, 23, 18),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Container(
-                  width: 48,
-                  height: 48,
-                  decoration: const BoxDecoration(
-                    color: _goldSoft,
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Icons.bookmarks_rounded, color: _gold),
-                ),
-                const SizedBox(height: 17),
-                const Text(
-                  'ЛИЧНА КОЛЕКЦИЯ',
-                  style: TextStyle(
-                    color: _gold,
-                    letterSpacing: 1.1,
-                    fontSize: 10,
-                    fontWeight: FontWeight.w800,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text(
-                  'Запазени мисли',
-                  style: TextStyle(
-                    color: _ink,
-                    fontSize: 27,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.35,
-                  ),
-                ),
-                const SizedBox(height: 5),
-                const Text(
-                  'Думи, към които можеш да се връщаш.',
-                  style: TextStyle(color: _muted, fontSize: 14),
-                ),
-                if (thoughts.isNotEmpty) ...[
-                  const SizedBox(height: 14),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white,
-                      borderRadius: BorderRadius.circular(14),
-                      border: Border.all(color: const Color(0xFFE7EDF1)),
-                    ),
-                    child: Text(
-                      '${thoughts.length} ${_thoughtCountLabel(thoughts.length)} · от най-старата',
-                      style: const TextStyle(
-                        color: _blue,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ),
-        if (thoughts.isEmpty)
-          SliverFillRemaining(
-            hasScrollBody: false,
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: _paper,
+    body: SafeArea(
+      child: CustomScrollView(
+        physics: const BouncingScrollPhysics(),
+        slivers: [
+          SliverToBoxAdapter(
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(22, 8, 22, 24),
-              child: Container(
-                width: double.infinity,
-                padding: const EdgeInsets.fromLTRB(23, 28, 23, 24),
-                decoration: BoxDecoration(
-                  color: Colors.white,
-                  borderRadius: BorderRadius.circular(26),
-                  border: Border.all(color: const Color(0xFFE7EDF1)),
-                  boxShadow: [
-                    BoxShadow(
-                      color: _ink.withValues(alpha: 0.045),
-                      blurRadius: 22,
-                      offset: const Offset(0, 9),
+              padding: const EdgeInsets.fromLTRB(23, 24, 23, 18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 48,
+                    height: 48,
+                    decoration: const BoxDecoration(
+                      color: _goldSoft,
+                      shape: BoxShape.circle,
                     ),
-                  ],
-                ),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
+                    child: const Icon(Icons.bookmarks_rounded, color: _gold),
+                  ),
+                  const SizedBox(height: 17),
+                  Text(
+                    'ЛИЧНА КОЛЕКЦИЯ'.tr,
+                    style: TextStyle(
+                      color: _gold,
+                      letterSpacing: 1.1,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w800,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'Запазени мисли'.tr,
+                    style: TextStyle(
+                      color: _ink,
+                      fontSize: 27,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.35,
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    'Думи, към които можеш да се връщаш.'.tr,
+                    style: TextStyle(color: _muted, fontSize: 14),
+                  ),
+                  if (thoughts.isNotEmpty) ...[
+                    const SizedBox(height: 14),
                     Container(
-                      width: 70,
-                      height: 70,
-                      decoration: const BoxDecoration(
-                        color: _goldSoft,
-                        shape: BoxShape.circle,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
                       ),
-                      child: const Icon(
-                        Icons.bookmark_add_rounded,
-                        color: _gold,
-                        size: 31,
+                      decoration: BoxDecoration(
+                        color: Colors.white,
+                        borderRadius: BorderRadius.circular(14),
+                        border: Border.all(color: const Color(0xFFE7EDF1)),
                       ),
-                    ),
-                    const SizedBox(height: 17),
-                    const Text(
-                      'Още няма запазени мисли',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _ink,
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                      ),
-                    ),
-                    const SizedBox(height: 7),
-                    const Text(
-                      'Когато откриеш думи, които искаш да запазиш, докосни отметката върху мисълта за деня.',
-                      textAlign: TextAlign.center,
-                      style: TextStyle(
-                        color: _muted,
-                        height: 1.45,
-                        fontSize: 13,
-                      ),
-                    ),
-                    const SizedBox(height: 19),
-                    FilledButton.icon(
-                      onPressed: onOpenToday,
-                      icon: const Icon(Icons.wb_sunny_rounded, size: 18),
-                      label: const Text('Към мисълта за деня'),
-                      style: FilledButton.styleFrom(
-                        minimumSize: const Size.fromHeight(48),
-                        backgroundColor: _blue,
-                        foregroundColor: Colors.white,
-                        shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(15),
+                      child: Text(
+                        '${thoughts.length} ${AppStrings.savedThoughtCount(thoughts.length)} · ${'от най-старата'.tr}',
+                        style: const TextStyle(
+                          color: _blue,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
                         ),
                       ),
                     ),
                   ],
-                ),
+                ],
               ),
             ),
-          )
-        else
-          SliverPadding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            sliver: SliverList(
-              delegate: SliverChildBuilderDelegate((context, index) {
-                final thought = thoughts[index];
-                return _SavedThoughtCard(
-                  thought: thought,
-                  onRemove: () => onRemove(thought),
-                );
-              }, childCount: thoughts.length),
-            ),
           ),
-      ],
+          if (thoughts.isEmpty)
+            SliverFillRemaining(
+              hasScrollBody: false,
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(22, 8, 22, 24),
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.fromLTRB(23, 28, 23, 24),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(26),
+                    border: Border.all(color: const Color(0xFFE7EDF1)),
+                    boxShadow: [
+                      BoxShadow(
+                        color: _ink.withValues(alpha: 0.045),
+                        blurRadius: 22,
+                        offset: const Offset(0, 9),
+                      ),
+                    ],
+                  ),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Container(
+                        width: 70,
+                        height: 70,
+                        decoration: const BoxDecoration(
+                          color: _goldSoft,
+                          shape: BoxShape.circle,
+                        ),
+                        child: const Icon(
+                          Icons.bookmark_add_rounded,
+                          color: _gold,
+                          size: 31,
+                        ),
+                      ),
+                      const SizedBox(height: 17),
+                      Text(
+                        'Още няма запазени мисли'.tr,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: _ink,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      const SizedBox(height: 7),
+                      Text(
+                        'Когато откриеш думи, които искаш да запазиш, докосни отметката върху мисълта за деня.'
+                            .tr,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          color: _muted,
+                          height: 1.45,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 19),
+                      FilledButton.icon(
+                        onPressed: onOpenToday,
+                        icon: const Icon(Icons.wb_sunny_rounded, size: 18),
+                        label: Text('Към мисълта за деня'.tr),
+                        style: FilledButton.styleFrom(
+                          minimumSize: const Size.fromHeight(48),
+                          backgroundColor: _blue,
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(15),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            )
+          else
+            SliverPadding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+              sliver: SliverList(
+                delegate: SliverChildBuilderDelegate((context, index) {
+                  final thought = thoughts[index];
+                  return _SavedThoughtCard(
+                    thought: thought,
+                    onRemove: () => onRemove(thought),
+                  );
+                }, childCount: thoughts.length),
+              ),
+            ),
+        ],
+      ),
     ),
   );
 }
@@ -1082,7 +1153,7 @@ class _SavedThoughtCard extends StatelessWidget {
             ),
             IconButton(
               onPressed: onRemove,
-              tooltip: 'Премахни от запазени',
+              tooltip: 'Премахни от запазени'.tr,
               visualDensity: VisualDensity.compact,
               style: IconButton.styleFrom(
                 foregroundColor: _gold,
@@ -1119,7 +1190,7 @@ class _SavedThoughtCard extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  thought.author,
+                  thought.author.tr,
                   style: const TextStyle(
                     color: _blue,
                     fontSize: 12,
@@ -1165,12 +1236,12 @@ class _PrayerFeatureCard extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 14),
-            const Expanded(
+            Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Молитвена верига',
+                    'Молитвена верига'.tr,
                     style: TextStyle(
                       color: _ink,
                       fontSize: 16,
@@ -1179,7 +1250,7 @@ class _PrayerFeatureCard extends StatelessWidget {
                   ),
                   SizedBox(height: 6),
                   Text(
-                    'Нека заедно изпратим добра мисъл и молитва.',
+                    'Нека заедно изпратим добра мисъл и молитва.'.tr,
                     style: TextStyle(color: _muted, height: 1.35, fontSize: 12),
                   ),
                 ],
@@ -1223,6 +1294,24 @@ class _PrayerScreenState extends State<PrayerScreen> {
   }
 
   Future<List<SiteArticle>> _loadPosts() async {
+    try {
+      final response = await SiteApi().getData(
+        'articles',
+        query: {'section': 'prayer'},
+      );
+      final raw = response['data'];
+      if (raw is List) {
+        final posts = raw
+            .whereType<Map>()
+            .map(_siteArticleFromApi)
+            .whereType<SiteArticle>()
+            .toList();
+        if (posts.isNotEmpty) return posts;
+      }
+    } catch (_) {
+      // Keep RSS support while the site is still hosted on Joomla.
+    }
+
     final response = await http
         .get(
           Uri.parse(_feedUrl),
@@ -1314,12 +1403,12 @@ class _PrayerScreenState extends State<PrayerScreen> {
                   ),
                 ),
                 const SizedBox(width: 12),
-                const Expanded(
+                Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        'Молитвена верига',
+                        'Молитвена верига'.tr,
                         style: TextStyle(
                           color: _ink,
                           fontSize: 25,
@@ -1329,7 +1418,7 @@ class _PrayerScreenState extends State<PrayerScreen> {
                       ),
                       SizedBox(height: 4),
                       Text(
-                        'Споделени молитви и добри мисли от общността.',
+                        'Споделени молитви и добри мисли от общността.'.tr,
                         style: TextStyle(
                           color: _muted,
                           fontSize: 12,
@@ -1347,7 +1436,7 @@ class _PrayerScreenState extends State<PrayerScreen> {
           future: _posts,
           builder: (context, snapshot) {
             if (snapshot.connectionState == ConnectionState.waiting) {
-              return const SliverFillRemaining(
+              return SliverFillRemaining(
                 hasScrollBody: false,
                 child: Center(
                   child: Column(
@@ -1356,7 +1445,7 @@ class _PrayerScreenState extends State<PrayerScreen> {
                       CircularProgressIndicator(strokeWidth: 2.5),
                       SizedBox(height: 14),
                       Text(
-                        'Зареждаме новите публикации…',
+                        'Зареждаме новите публикации…'.tr,
                         style: TextStyle(color: _muted, fontSize: 13),
                       ),
                     ],
@@ -1369,9 +1458,9 @@ class _PrayerScreenState extends State<PrayerScreen> {
                 hasScrollBody: false,
                 child: _FeedMessage(
                   icon: Icons.cloud_off_outlined,
-                  title: 'Не успяхме да заредим публикациите',
-                  body: 'Провери връзката си и опитай отново.',
-                  actionLabel: 'Опитай пак',
+                  title: 'Не успяхме да заредим публикациите'.tr,
+                  body: 'Провери връзката си и опитай отново.'.tr,
+                  actionLabel: 'Опитай пак'.tr,
                   onAction: _refresh,
                 ),
               );
@@ -1382,9 +1471,9 @@ class _PrayerScreenState extends State<PrayerScreen> {
                 hasScrollBody: false,
                 child: _FeedMessage(
                   icon: Icons.markunread_mailbox_outlined,
-                  title: 'Все още няма публикации',
-                  body: 'Когато има новини, ще ги видиш тук.',
-                  actionLabel: 'Обнови',
+                  title: 'Все още няма публикации'.tr,
+                  body: 'Когато има новини, ще ги видиш тук.'.tr,
+                  actionLabel: 'Обнови'.tr,
                   onAction: _refresh,
                 ),
               );
@@ -1428,6 +1517,24 @@ class _NewsScreenState extends State<NewsScreen> {
   }
 
   Future<List<SiteArticle>> _loadNews() async {
+    try {
+      final response = await SiteApi().getData(
+        'articles',
+        query: {'section': 'news'},
+      );
+      final raw = response['data'];
+      if (raw is List) {
+        final posts = raw
+            .whereType<Map>()
+            .map(_siteArticleFromApi)
+            .whereType<SiteArticle>()
+            .toList();
+        if (posts.isNotEmpty) return posts;
+      }
+    } catch (_) {
+      // Keep the existing HTML parser until the Laravel API is deployed.
+    }
+
     final prayerArticleLinksFuture = _loadPrayerArticleLinks();
     final response = await http
         .get(Uri.parse(_newsPageUrl), headers: const {'Accept': 'text/html'})
@@ -1541,139 +1648,142 @@ class _NewsScreenState extends State<NewsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => SafeArea(
-    child: CustomScrollView(
-      physics: const AlwaysScrollableScrollPhysics(
-        parent: BouncingScrollPhysics(),
-      ),
-      slivers: [
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(22, 14, 22, 6),
-            child: Row(
-              children: [
-                Image.asset(
-                  'assets/images/duhovna_svetlina_logo2.png',
-                  width: 164,
-                  height: 43,
-                  fit: BoxFit.contain,
-                  alignment: Alignment.centerLeft,
-                ),
-                const Spacer(),
-                IconButton(
-                  tooltip: 'Обнови новините',
-                  onPressed: _refresh,
-                  style: IconButton.styleFrom(
-                    backgroundColor: _goldSoft,
-                    foregroundColor: _blue,
+  Widget build(BuildContext context) => Scaffold(
+    backgroundColor: _paper,
+    body: SafeArea(
+      child: CustomScrollView(
+        physics: const AlwaysScrollableScrollPhysics(
+          parent: BouncingScrollPhysics(),
+        ),
+        slivers: [
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(22, 14, 22, 6),
+              child: Row(
+                children: [
+                  Image.asset(
+                    'assets/images/duhovna_svetlina_logo2.png',
+                    width: 164,
+                    height: 43,
+                    fit: BoxFit.contain,
+                    alignment: Alignment.centerLeft,
                   ),
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
-              ],
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Обнови новините'.tr,
+                    onPressed: _refresh,
+                    style: IconButton.styleFrom(
+                      backgroundColor: _goldSoft,
+                      foregroundColor: _blue,
+                    ),
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
-        SliverToBoxAdapter(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(23, 12, 23, 20),
-            child: Row(
-              children: [
-                Container(
-                  width: 46,
-                  height: 46,
-                  decoration: BoxDecoration(
-                    color: _goldSoft,
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: const Color(0xFFE1D6BF)),
+          SliverToBoxAdapter(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(23, 12, 23, 20),
+              child: Row(
+                children: [
+                  Container(
+                    width: 46,
+                    height: 46,
+                    decoration: BoxDecoration(
+                      color: _goldSoft,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: const Color(0xFFE1D6BF)),
+                    ),
+                    child: const Icon(
+                      Icons.article_rounded,
+                      color: _gold,
+                      size: 23,
+                    ),
                   ),
-                  child: const Icon(
-                    Icons.article_rounded,
-                    color: _gold,
-                    size: 23,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                const Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Новини',
-                        style: TextStyle(
-                          color: _ink,
-                          fontSize: 25,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: -0.4,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Новини'.tr,
+                          style: TextStyle(
+                            color: _ink,
+                            fontSize: 25,
+                            fontWeight: FontWeight.w700,
+                            letterSpacing: -0.4,
+                          ),
                         ),
-                      ),
-                      SizedBox(height: 4),
-                      Text(
-                        'Статии и вдъхновение от сайта.',
-                        style: TextStyle(
-                          color: _muted,
-                          fontSize: 12,
-                          height: 1.35,
+                        SizedBox(height: 4),
+                        Text(
+                          'Статии и вдъхновение от сайта.'.tr,
+                          style: TextStyle(
+                            color: _muted,
+                            fontSize: 12,
+                            height: 1.35,
+                          ),
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
-        ),
-        FutureBuilder<List<SiteArticle>>(
-          future: _posts,
-          builder: (context, snapshot) {
-            if (snapshot.connectionState == ConnectionState.waiting) {
-              return const SliverFillRemaining(
-                hasScrollBody: false,
-                child: Center(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      CircularProgressIndicator(strokeWidth: 2.5),
-                      SizedBox(height: 14),
-                      Text(
-                        'Зареждаме новините…',
-                        style: TextStyle(color: _muted, fontSize: 13),
-                      ),
-                    ],
+          FutureBuilder<List<SiteArticle>>(
+            future: _posts,
+            builder: (context, snapshot) {
+              if (snapshot.connectionState == ConnectionState.waiting) {
+                return SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(strokeWidth: 2.5),
+                        SizedBox(height: 14),
+                        Text(
+                          'Зареждаме новините…'.tr,
+                          style: TextStyle(color: _muted, fontSize: 13),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-              );
-            }
-            if (snapshot.hasError) {
-              return SliverFillRemaining(
-                hasScrollBody: false,
-                child: _FeedMessage(
-                  icon: Icons.cloud_off_outlined,
-                  title: 'Не успяхме да заредим новините',
-                  body: 'Провери връзката си и опитай отново.',
-                  actionLabel: 'Опитай пак',
-                  onAction: _refresh,
-                ),
-              );
-            }
-            final posts = snapshot.data ?? const <SiteArticle>[];
-            return SliverPadding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-              sliver: SliverList.separated(
-                itemCount: posts.length,
-                separatorBuilder: (_, __) => const SizedBox(height: 12),
-                itemBuilder: (context, index) => _NewsPostCard(
-                  post: posts[index],
-                  onTap: () => Navigator.of(context).push(
-                    MaterialPageRoute<void>(
-                      builder: (_) => SiteArticleScreen(post: posts[index]),
+                );
+              }
+              if (snapshot.hasError) {
+                return SliverFillRemaining(
+                  hasScrollBody: false,
+                  child: _FeedMessage(
+                    icon: Icons.cloud_off_outlined,
+                    title: 'Не успяхме да заредим новините'.tr,
+                    body: 'Провери връзката си и опитай отново.'.tr,
+                    actionLabel: 'Опитай пак'.tr,
+                    onAction: _refresh,
+                  ),
+                );
+              }
+              final posts = snapshot.data ?? const <SiteArticle>[];
+              return SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
+                sliver: SliverList.separated(
+                  itemCount: posts.length,
+                  separatorBuilder: (_, __) => const SizedBox(height: 12),
+                  itemBuilder: (context, index) => _NewsPostCard(
+                    post: posts[index],
+                    onTap: () => Navigator.of(context).push(
+                      MaterialPageRoute<void>(
+                        builder: (_) => SiteArticleScreen(post: posts[index]),
+                      ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
-        ),
-      ],
+              );
+            },
+          ),
+        ],
+      ),
     ),
   );
 }
@@ -1732,6 +1842,8 @@ class SiteArticle {
     required this.link,
     required this.date,
     this.imageUrl,
+    this.slug,
+    this.contentHtml,
   });
 
   final String title;
@@ -1739,6 +1851,28 @@ class SiteArticle {
   final String link;
   final DateTime? date;
   final Uri? imageUrl;
+  final String? slug;
+  final String? contentHtml;
+}
+
+SiteArticle? _siteArticleFromApi(Map raw) {
+  final value = Map<String, dynamic>.from(raw);
+  final title = _cleanText(value['title'] as String? ?? '');
+  final slug = (value['slug'] as String? ?? '').trim();
+  if (title.isEmpty || slug.isEmpty) return null;
+
+  final imageUrl = _resolveSiteUri(value['image_url'] as String? ?? '');
+  final intro = value['intro_html'] as String? ?? '';
+  final body = value['body'] as String? ?? '';
+  return SiteArticle(
+    title: title,
+    summary: _cleanText(value['excerpt'] as String? ?? ''),
+    link: '$_siteUrl/article/${Uri.encodeComponent(slug)}',
+    date: DateTime.tryParse(value['published_at'] as String? ?? '')?.toLocal(),
+    imageUrl: imageUrl,
+    slug: slug,
+    contentHtml: '$intro\n$body'.trim(),
+  );
 }
 
 class _PrayerPostCard extends StatelessWidget {
@@ -1774,13 +1908,13 @@ class _PrayerPostCard extends StatelessWidget {
                     color: _goldSoft,
                     borderRadius: BorderRadius.circular(16),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(Icons.favorite_rounded, color: _gold, size: 11),
                       SizedBox(width: 5),
                       Text(
-                        'МОЛИТВЕНА ВЕРИГА',
+                        'МОЛИТВЕНА ВЕРИГА'.tr,
                         style: TextStyle(
                           color: _blue,
                           fontSize: 9,
@@ -1842,7 +1976,7 @@ class _PrayerPostCard extends StatelessWidget {
             ),
             const SizedBox(height: 11),
             _ArticleActionButton(
-              label: 'Прочети публикацията',
+              label: 'Прочети публикацията'.tr,
               onPressed: onTap,
             ),
           ],
@@ -1892,13 +2026,13 @@ class _NewsPostCard extends StatelessWidget {
                     color: _goldSoft,
                     borderRadius: BorderRadius.circular(15),
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(Icons.auto_awesome_rounded, color: _gold, size: 12),
                       SizedBox(width: 5),
                       Text(
-                        'НОВИНИ',
+                        'НОВИНИ'.tr,
                         style: TextStyle(
                           color: _blue,
                           fontSize: 9,
@@ -1958,7 +2092,7 @@ class _NewsPostCard extends StatelessWidget {
             ),
             const SizedBox(height: 11),
             _ArticleActionButton(
-              label: 'Прочети публикацията',
+              label: 'Прочети публикацията'.tr,
               onPressed: onTap,
             ),
           ],
@@ -2060,20 +2194,47 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
     final uri = articleUri.hasScheme
         ? articleUri
         : Uri.parse(_siteUrl).resolveUri(articleUri);
-    final response = await http
-        .get(uri, headers: const {'Accept': 'text/html'})
-        .timeout(const Duration(seconds: 20));
-    if (response.statusCode != 200) {
-      throw Exception('Сайтът върна код ${response.statusCode}.');
+    var articleHtml = widget.post.contentHtml ?? '';
+    var loadedFromApi = false;
+
+    if (widget.post.slug != null) {
+      try {
+        final response = await SiteApi().getData(
+          'articles/${Uri.encodeComponent(widget.post.slug!)}',
+        );
+        final data = response['data'];
+        if (data is Map<String, dynamic>) {
+          final intro = data['intro_html'] as String? ?? '';
+          final body = data['body'] as String? ?? '';
+          final completeContent = '$intro\n$body'.trim();
+          if (completeContent.isNotEmpty) {
+            articleHtml = completeContent;
+            loadedFromApi = true;
+          }
+        }
+      } catch (_) {
+        // The HTML reader remains available while the new site rolls out.
+      }
     }
 
-    final document = html_parser.parse(response.body);
-    final articleBody =
-        document.querySelector('[itemprop="articleBody"]') ??
-        document.querySelector('.articleBody') ??
-        document.querySelector('.com-content-article__body') ??
-        document.querySelector('.item-page') ??
-        document.querySelector('article');
+    if (!loadedFromApi) {
+      final response = await http
+          .get(uri, headers: const {'Accept': 'text/html'})
+          .timeout(const Duration(seconds: 20));
+      if (response.statusCode != 200) {
+        throw Exception('Сайтът върна код ${response.statusCode}.');
+      }
+      articleHtml = response.body;
+    }
+
+    final document = html_parser.parse(articleHtml);
+    final articleBody = loadedFromApi
+        ? document.body
+        : document.querySelector('[itemprop="articleBody"]') ??
+              document.querySelector('.articleBody') ??
+              document.querySelector('.com-content-article__body') ??
+              document.querySelector('.item-page') ??
+              document.querySelector('article');
     if (articleBody == null) {
       throw const FormatException('Не намерихме текста на публикацията.');
     }
@@ -2139,7 +2300,8 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
       if (tag == 'img') {
         final rawUrl = node.attributes['src'] ?? node.attributes['data-src'];
         if (rawUrl != null && rawUrl.trim().isNotEmpty) {
-          final imageUrl = uri.resolve(rawUrl.trim());
+          final imageUrl = (loadedFromApi ? Uri.parse(SiteApi.baseUrl) : uri)
+              .resolve(rawUrl.trim());
           if (imageUrl.scheme == 'http' || imageUrl.scheme == 'https') {
             blocks.add(
               _ArticleBlock(
@@ -2188,12 +2350,12 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
       leading: IconButton(
-        tooltip: 'Назад',
+        tooltip: 'Назад'.tr,
         onPressed: () => Navigator.of(context).pop(),
         icon: const Icon(Icons.arrow_back_rounded),
       ),
-      title: const Text(
-        'Публикация',
+      title: Text(
+        'Публикация'.tr,
         style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
       ),
     ),
@@ -2262,7 +2424,7 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
             future: _article,
             builder: (context, snapshot) {
               if (snapshot.connectionState == ConnectionState.waiting) {
-                return const SliverFillRemaining(
+                return SliverFillRemaining(
                   hasScrollBody: false,
                   child: Center(
                     child: Column(
@@ -2271,7 +2433,7 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
                         CircularProgressIndicator(strokeWidth: 2.5),
                         SizedBox(height: 14),
                         Text(
-                          'Зареждаме пълния текст…',
+                          'Зареждаме пълния текст…'.tr,
                           style: TextStyle(color: _muted, fontSize: 13),
                         ),
                       ],
@@ -2297,7 +2459,7 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
                 sliver: SliverList(
                   delegate: SliverChildBuilderDelegate((context, index) {
                     if (index == blocks.length) {
-                      return const Padding(
+                      return Padding(
                         padding: EdgeInsets.fromLTRB(4, 17, 4, 4),
                         child: Row(
                           mainAxisAlignment: MainAxisAlignment.center,
@@ -2309,7 +2471,7 @@ class _SiteArticleScreenState extends State<SiteArticleScreen> {
                             ),
                             SizedBox(width: 7),
                             Text(
-                              'Светлина, мир и любов',
+                              'Светлина, мир и любов'.tr,
                               style: TextStyle(color: _muted, fontSize: 12),
                             ),
                           ],
@@ -2347,8 +2509,8 @@ class _ArticleLoadError extends StatelessWidget {
       children: [
         const Icon(Icons.cloud_off_outlined, color: _cyan, size: 28),
         const SizedBox(height: 10),
-        const Text(
-          'Не успяхме да заредим пълния текст',
+        Text(
+          'Не успяхме да заредим пълния текст'.tr,
           style: TextStyle(
             color: _ink,
             fontSize: 16,
@@ -2356,15 +2518,15 @@ class _ArticleLoadError extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 5),
-        const Text(
-          'Провери връзката си и опитай отново.',
+        Text(
+          'Провери връзката си и опитай отново.'.tr,
           style: TextStyle(color: _muted, fontSize: 13, height: 1.4),
         ),
         const SizedBox(height: 13),
         FilledButton.tonalIcon(
           onPressed: onRetry,
           icon: const Icon(Icons.refresh_rounded, size: 17),
-          label: const Text('Опитай пак'),
+          label: Text('Опитай пак'.tr),
         ),
         if (summary.isNotEmpty) ...[
           const Divider(height: 26),
@@ -2515,8 +2677,6 @@ String _cleanArticleText(String value) => value
 String _normalizeArticleText(String value) =>
     value.replaceAll('\u00a0', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
 
-String _thoughtCountLabel(int count) => count == 1 ? 'мисъл' : 'мисли';
-
 Uri? _resolveSiteUri(String value, {String baseUrl = _siteUrl}) {
   final parsed = Uri.tryParse(value.trim());
   if (parsed == null) return null;
@@ -2598,7 +2758,7 @@ String _bulgarianDateTime(DateTime date) {
   final local = date.toLocal();
   final hour = local.hour.toString().padLeft(2, '0');
   final minute = local.minute.toString().padLeft(2, '0');
-  return '${_bulgarianDate(local)} · $hour:$minute';
+  return '${AppStrings.date(local)} · $hour:$minute';
 }
 
 String _cleanText(String value) => value
@@ -2628,19 +2788,5 @@ DateTime? _parseFeedDate(String raw) {
 }
 
 String _bulgarianDate(DateTime date) {
-  const months = [
-    'януари',
-    'февруари',
-    'март',
-    'април',
-    'май',
-    'юни',
-    'юли',
-    'август',
-    'септември',
-    'октомври',
-    'ноември',
-    'декември',
-  ];
-  return '${date.day} ${months[date.month - 1]} ${date.year}';
+  return AppStrings.date(date);
 }
